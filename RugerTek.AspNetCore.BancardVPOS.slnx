@@ -1,0 +1,7 @@
+<Solution>
+  <Folder Name="/samples/">
+    <Project Path="samples/BancardSample/BancardSample.csproj" />
+  </Folder>
+  <Project Path="RugerTek.AspNetCore.BancardVPOS.Tests/RugerTek.AspNetCore.BancardVPOS.Tests.csproj" />
+  <Project Path="RugerTek.AspNetCore.BancardVPOS/RugerTek.AspNetCore.BancardVPOS.csproj" />
+</Solution>

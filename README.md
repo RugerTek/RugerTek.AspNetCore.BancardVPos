@@ -1,121 +1,115 @@
-# RugerTek.AspNetCore.BancardVPos
+# RugerTek.AspNetCore.BancardVPOS
 
-## Change Log
+Cliente .NET para el **vPOS 2.0 de Bancard** (Paraguay): pago ocasional con el iframe de Bancard,
+consulta del estado, rollback y validacion del aviso de confirmacion.
 
-### 1.01
+- .NET 10. Una aplicacion en .NET 8 o 9 puede seguir con la version 1.1.3.
+- Trae un skill para agentes de IA en `skills/bancard-vpos` (ver abajo).
+- Implementa la API de Bancard; la pagina que muestra el iframe es del comercio.
 
-Soporte para Newtonsoft.Json y System.Text.Json
+## Instalar
 
-
-## Docs
-
-En el metodo ConfigureServices en el Startup
-
-``` csharp
-...
-public void ConfigureServices(IServiceCollection services)
-{
-    services.AddControllersWithViews();
-}
-...
+```bash
+dotnet add package RugerTek.AspNetCore.BancardVPOS
 ```
 
-Agrega la siguiente linea
+## Configurar
+
 ```csharp
-services.AddBancardServices(config =>
+builder.Services.AddBancardServices(o => builder.Configuration.GetSection("Bancard").Bind(o));
+```
+
+```json
+"Bancard": { "Environment": "Staging", "PublicKey": "...", "PrivateKey": "..." }
+```
+
+Las claves salen del portal de comercios de Bancard (un juego por ambiente). `Environment` es obligatorio
+(`Staging` o `Production`): sin el, o sin claves, la aplicacion no arranca y el error dice que falta.
+
+`AddBancardServices` devuelve el `IHttpClientBuilder`, para agregar handlers (por ejemplo, un log de cada
+pedido y respuesta) o politicas de resiliencia.
+
+## Cobrar
+
+```csharp
+// 1. Abrir el proceso (no cobra nada)
+var process = await bancard.SingleBuyAsync(new BancardSingleBuyRequest
 {
-    config.PublicKey = "public_key";
-    config.PrivateKey = "private_key";
+    ShopProcessId = intento.Id,          // unico por intento, de una secuencia
+    Amount = 150000m,
+    Description = "Fotos evento 85",     // hasta BancardSingleBuyRequest.MaxDescriptionLength (20)
+    ReturnUrl = new Uri($"https://mitienda.com.py/pago/resultado?id={intento.Id}"),
+    CancelUrl = new Uri($"https://mitienda.com.py/pago/resultado?id={intento.Id}")
 });
 ```
 
-Para usar el entorno de staging de Bancard
+```html
+<!-- 2. Mostrar el iframe en tu pagina -->
+<div id="iframe-container"></div>
+<script src="(bancard.CheckoutScriptUrl)"></script>
+<script>Bancard.Checkout.createForm('iframe-container', 'PROCESS_ID', { styles: { "button-background-color": "#2a3a4d" } });</script>
+```
+
+El formulario necesita al menos 320 px de ancho y los colores van dentro de `styles` (detalles en
+[skills/bancard-vpos/SKILL.md](skills/bancard-vpos/SKILL.md)).
+
 ```csharp
-services.AddBancardServices(config =>
+// 3. Recibir el aviso en la URL de confirmacion cargada en el portal de Bancard
+app.MapPost("/webhooks/bancard", async (HttpRequest http, IBancardVPos bancard) =>
 {
-    config.PublicKey = "public_key";
-    config.PrivateKey = "$private_key";
-}, staging: true);
+    using var reader = new StreamReader(http.Body);
+    var notice = bancard.ParseConfirmationNotice(await reader.ReadToEndAsync());
+    if (notice is not { Status: BancardNoticeStatus.Valid, Confirmation: { } confirmation })
+        return Results.BadRequest();
+
+    // confirmar el intento confirmation.ShopProcessId si confirmation.IsApproved (idempotente, comparando monto).
+    // NO llamar a GetConfirmationAsync aca: Bancard no la contesta hasta recibir este 200 (se cuelga 30 s).
+    return Results.Content(BancardConfirmationNotice.AcknowledgeJson, "application/json");
+});
+
+// 4. Ante la duda (o si el aviso no llego: Bancard no lo reintenta), consultar
+var result = await bancard.GetConfirmationAsync(intento.Id);   // Approved, Rejected, NotPaidYet, RolledBack, NotFound
+
+// Anular en el dia
+var rollback = await bancard.RollbackAsync(intento.Id);       // RolledBack, AlreadySettled (pedir en el portal), ...
 ```
 
-Despues uno puede usar la libreria desde sus controladores o servicios asi:
+El ejemplo completo y ejecutable esta en [`samples/BancardSample`](samples/BancardSample/Program.cs).
 
-``` csharp
-public class BancardController : Controller
-{
-    private readonly IBancardVPos _vPosService;
+## Para agentes de IA
 
-    public BancardController(IBancardVPos vPosService)
-    {
-        _vPosService = vPosService;
-    }
-}
+El paquete incluye `skills/bancard-vpos/SKILL.md`: el flujo completo, los estados, los errores, las reglas
+de Bancard que afectan la UI y lo que el paquete **no** cubre. Para usarlo en un proyecto, copia la carpeta
+desde el paquete (`~/.nuget/packages/rugertek.aspnetcore.bancardvpos/<version>/skills/`) a la carpeta de skills
+de tu agente, y agrega una linea en el `AGENTS.md` o `CLAUDE.md` del proyecto:
+
+```markdown
+- Pagos con Bancard: leer skills/bancard-vpos/SKILL.md antes de tocar el cobro.
 ```
 
-## Metodos disponibles
-### Single Buy
-Inicia el proceso de pago
-```csharp
-Task<BancardResponse> SingleBuyAsync(BancardSingleBuyRequest request, CancellationToken cancellationToken = default);
-```
-### Cards New
-Inicia el proceso de catastro de una tarjeta.
-```csharp
-Task<BancardResponse> CardsNew(BancardCardsNewRequest request, CancellationToken cancellationToken = default);
-```
-### Users Card
-Operación que permite listar las tarjetas catastradas por un usuario
-```csharp
-Task<BancardUserCardsResponse> UsersCard(int userId, CancellationToken cancellationToken = default);
-```
-### Charge
-Operacion que permite el pago con un token
-```csharp
-Task<BancardResponse> Charge(BancardChargeRequest request, CancellationToken cancellationToken = default);
-```
-### Delete Card
-Operacion que permite eliminar una tarjeta catastrada
-```csharp
-Task<BancardResponse> Delete(int userId, string aliasToken, CancellationToken cancellationToken = default);
-```
-### Single Buy Rollback
-Operación que permite cancelar el pago (anónimo o con token).
-```csharp
-Task<BancardResponse> SingleBuyRollback(int shopProcessId, CancellationToken cancellationToken = default);
-```
-### Single buy confirmation
-Operación para consulta, si un pago (anónimo o con token) fue confirmado o no
-```csharp
-Task<BancardConfirmationResponse> GetSingleBuyConfirmation(int shopProcessId, CancellationToken cancellationToken = default);
-```
-### Validate single buy confirm token
-Valida el token de la operacoin Sigle Buy Confirm invocada por Bancard
-```csharp
-Task<bool> ValidateSingleBuyConfirmToken(BancardSingleBuyConfirm request);
-```
+## Pasar de 1.x a 2.0
 
-## Webhook Single buy confirm
-### Ejemplo
-```csharp
-[HttpPost, Consumes("application/json"), Produces("application/json")]
-public async Task<ActionResult<BancardSingleBuyConfirmResponse>> Bancard([FromBody] BancardSingleBuyConfirm model,
-    CancellationToken cancellationToken)
-{
-    ...
-    return Ok(new BancardSingleBuyConfirmResponse {Status = "success"});
-}
-```
+| 1.x | 2.0 |
+|---|---|
+| `AddBancardServices(o => ..., staging: true)` | `AddBancardServices(o => ...)` con `o.Environment = BancardEnvironment.Staging` |
+| `BancardVPosConfiguration` | `BancardVPosOptions` |
+| `int ShopProcessId`, `double Amount` | `long ShopProcessId`, `decimal Amount` |
+| `SingleBuyAsync` devuelve `BancardResponse` con `Status` | devuelve `BancardProcess`; un rechazo tira `BancardApiException` |
+| `GetSingleBuyConfirmation` | `GetConfirmationAsync`, con `State` ya interpretado |
+| `SingleBuyRollback` | `RollbackAsync`, con `Outcome` ya interpretado |
+| `ValidateSingleBuyConfirmToken` | `ParseConfirmationNotice(rawBody)` |
+| `CardsNew`, `UsersCard`, `Charge`, `Delete` | `CardsNewAsync`, `GetUserCardsAsync`, `ChargeAsync`, `DeleteCardAsync` |
+| `ZimpleSingleBuyAsync(BancardZimpleSingleBuyRequest)` | `ZimpleSingleBuyAsync(request, phoneNumber)` |
 
-## Notas
-Esta libreria solo implementa el API de bancard. No implementa nada para el UI, esto queda a cargo del desarrollador.
+Cambios de comportamiento: el monto se manda siempre con punto (la 1.x usaba la cultura del servidor),
+`CancelUrl` es obligatoria (Bancard la exige), y las respuestas que no son JSON tiran
+`BancardUnexpectedResponseException` en vez de fallar al deserializar.
 
-## Mirar los siguientes links:
+## Links
 
-https://github.com/Bancard/bancard-checkout-js
+- Portal de comercios (claves, URL de confirmacion, certificacion, manual): https://comercios.bancard.com.py
+- Script del iframe: https://github.com/Bancard/bancard-checkout-js
 
-https://comercios.bancard.com.py/documents/eCommerce_bancard_compra_simple_version_1.9.pdf
+## Licencia
 
-## Legal
-RugerTek S.A no se hace cargo de nada! :) Use a su propio riesgo.
-
-MIT License
+MIT. RugerTek S.A. no se hace cargo del uso; use a su propio riesgo.
