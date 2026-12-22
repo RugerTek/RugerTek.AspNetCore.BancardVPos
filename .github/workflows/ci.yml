@@ -1,0 +1,22 @@
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - run: dotnet build -c Release
+      # StagingTests se saltean: el CI no tiene claves de Bancard.
+      - run: dotnet test --project RugerTek.AspNetCore.BancardVPOS.Tests -c Release --no-build
+      - run: dotnet pack RugerTek.AspNetCore.BancardVPOS -c Release --no-build -o artifacts
